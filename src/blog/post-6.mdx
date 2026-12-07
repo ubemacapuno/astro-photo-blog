@@ -46,7 +46,7 @@ Three ideas carry the whole thing:
 
 The "classic" way to run Laravel is nginx + php-fpm, which means two processes and some socket wiring between them. [FrankenPHP](https://frankenphp.dev/) is the [Caddy](https://caddyserver.com/) web server with PHP embedded inside it, so that pair collapses into a single process. For a Pi, fewer moving parts is a big deal.
 
-The Dockerfile is a multi-stage build. Each stage does one job and only the final stage ships:
+The Dockerfile is a multi-stage build. Each stage does one job, and only the final stage ships:
 
 ```dockerfile
 # 1. PHP dependencies
@@ -56,6 +56,7 @@ RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-in
 
 # 2. Front-end assets
 FROM node:22-bookworm-slim AS assets
+COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY --from=vendor /app/vendor ./vendor
 RUN npm run build
@@ -118,9 +119,9 @@ The `/up` healthcheck is a route Laravel gives you for free. Docker hits it ever
 
 ### Why the water timer app is _not_ in Docker
 
-The Melnor bridge runs as a plain **systemd service** instead. It needs to talk to Bluetooth, which lives on the host (BlueZ). Getting Bluetooth into a container means host networking, mounting the system D-Bus socket, and extra privileges, and you'd still have all the same Bluetooth problems, just with container problems on top. Docker is great, but it isn't free, and for an app that is literally tied to the hardware next to it, it didn't buy me anything.
+The Melnor bridge runs as a plain **systemd service** instead. It needs to talk to Bluetooth, which lives on the host (BlueZ). Getting Bluetooth into a container means host networking, mounting the system D-Bus socket, and extra privileges. And you'd still have all the same Bluetooth problems, just with container problems on top. Docker is great, but it isn't free, and for an app that is literally tied to the hardware next to it, it didn't buy me anything.
 
-For context, here's what that app is actually in charge of. The two trees, and the Melnor timer on the spigot:
+For context, here's what that app is actually in charge of: the two trees and the Melnor timer on the spigot.
 
 ![One of the two trees watered by the Melnor timer.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445645/melnor/IMG_8680_ydxpc1.webp)
 
@@ -150,7 +151,7 @@ Everything is set up to come back on its own, without me SSHing in:
 
 - **If an app crashes**, it gets restarted automatically. The Laravel containers have `restart: unless-stopped` in their compose file, so Docker brings them right back up. The Melnor bridge has `Restart=on-failure` in its systemd unit, so systemd restarts it 5 seconds later.
 - **If the Pi reboots** (power outage, someone trips over the cord, etc.), Docker, Tailscale, and the Melnor service are all enabled to start on boot. Docker then starts the containers again, and the `tailscale serve` rules are saved, so the URLs come back too.
-- **My data survives** because it lives in those bind-mounted `./data` folders (and the Melnor schedules in a JSON file), not inside the containers. When the Melnor app boots, it rebuilds all the watering schedules from that file.
+- **My data survives** because it lives outside the containers. The Laravel apps keep theirs in those bind-mounted `./data` folders, and the Melnor schedules are saved in a JSON file. When the Melnor app boots, it rebuilds all the watering schedules from that file.
 
 The one thing that _doesn't_ come back is a watering that was scheduled while the Pi was down. It just gets skipped, and the next one runs as normal. (If the app is only running a little behind, it still fires up to 5 minutes late.) For two trees, I'm okay with that.
 
@@ -163,7 +164,7 @@ docker compose build --pull && docker compose up -d
 docker exec lettuce-eat php -v   # confirm the new version actually landed
 ```
 
-For PHP packages, Composer can check your lock file against known security advisories, without even installing anything:
+For PHP packages, Composer can check your lock file against known security advisories, without installing any of the packages:
 
 ```bash
 docker run --rm -v "$PWD":/app -w /app composer:2 audit --locked --no-dev
@@ -183,11 +184,11 @@ Both of these are also bound to loopback and published through `tailscale serve`
 ### Gotchas
 
 - **A router reset left the Pi offline.** Tailscale was fine (it retries forever), but the WiFi never reconnected on its own. I added a small watchdog that pings the gateway every couple of minutes and restarts NetworkManager after a few misses.
-- **The Bluetooth chip wedged after ~7 weeks of uptime.** The timer was still advertising, but every connection timed out, and even turning the adapter off and on through software hung. On the Pi 4, Bluetooth and WiFi share one chip, and the fix was unplugging the Pi for 10 seconds. Not glamorous, but good to know.
-- **SD cards and SQLite don't love each other.** Sessions in the database means a steady trickle of small writes, which wears out flash. Booting from a USB SSD is a solid upgrade.
+- **The Bluetooth chip wedged after ~7 weeks of uptime.** The timer was still broadcasting over Bluetooth, but every connection timed out, and even turning the adapter off and on through software hung. On the Pi 4, Bluetooth and WiFi share one chip, and the fix was unplugging the Pi for 10 seconds. Not glamorous, but good to know.
+- **SD cards and SQLite don't love each other.** Storing sessions in the database means a steady trickle of small writes, which wears out flash. Booting from a USB SSD is a solid upgrade.
 
 ### In Conclusion
 
-The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no open ports, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
+The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no ports open to the internet, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
 
 <small>Cover photo: [Raspberry Pi 4 on a network switch](https://commons.wikimedia.org/wiki/File:Raspberry_Pi_4_on_a_network_switch.jpg) by RAIL P, public domain (CC0), via Wikimedia Commons.</small>
