@@ -5,8 +5,8 @@ description: "How I run my Laravel apps and a Bluetooth water timer bridge on a 
 type: "dev"
 author: "Corey Damocles"
 image:
-  url: "/images/coffee-and-code.webp"
-  alt: "A dark background with a glowing orange event chain."
+  url: "/images/raspberry-pi-4.webp"
+  alt: "A Raspberry Pi 4 in a black heatsink case sitting on top of a network switch with ethernet cables plugged in."
 tags: ["learning in public", "self-hosting", "docker", "laravel", "tailscale"]
 ---
 
@@ -120,6 +120,18 @@ The `/up` healthcheck is a route Laravel gives you for free. Docker hits it ever
 
 The Melnor bridge runs as a plain **systemd service** instead. It needs to talk to Bluetooth, which lives on the host (BlueZ). Getting Bluetooth into a container means host networking, mounting the system D-Bus socket, and extra privileges, and you'd still have all the same Bluetooth problems, just with container problems on top. Docker is great, but it isn't free, and for an app that is literally tied to the hardware next to it, it didn't buy me anything.
 
+For context, here's what that app is actually in charge of. The two trees, and the Melnor timer on the spigot:
+
+![One of the two trees watered by the Melnor timer.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445645/melnor/IMG_8680_ydxpc1.webp)
+
+![The second tree watered by the Melnor timer.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445644/melnor/IMG_8688_h3zufr.webp)
+
+![The Melnor Bluetooth water timer mounted on the outdoor spigot.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445642/melnor/IMG_8681_reju37.webp)
+
+And the browser UI I open from my phone to check on it and start/stop watering:
+
+![The Melnor Pi Bridge browser UI showing valve status and controls.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787446885/melnor/Screenshot_2026-08-22_at_6.00.12_PM_gvs1dw.webp)
+
 ### Tailscale: serve, never funnel
 
 [Tailscale](https://tailscale.com/) puts all my devices on a private network (a "tailnet"), so my phone can reach the Pi from anywhere like it's on my home WiFi. Publishing an app is one command:
@@ -177,3 +189,5 @@ Both of these are also bound to loopback and published through `tailscale serve`
 ### Wrapping up
 
 The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no open ports, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
+
+<small>Cover photo: [Raspberry Pi 4 on a network switch](https://commons.wikimedia.org/wiki/File:Raspberry_Pi_4_on_a_network_switch.jpg) by RAIL P, public domain (CC0), via Wikimedia Commons.</small>
