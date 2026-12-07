@@ -1,0 +1,200 @@
+---
+title: "Self-Hosting My Apps on a Raspberry Pi with Docker, FrankenPHP & Tailscale"
+pub_date: 2026-12-06
+description: "How I run my Laravel apps and a Bluetooth water timer bridge on a Pi 4B in my house, only reachable over a VPN."
+type: "dev"
+author: "Corey Damocles"
+image:
+  url: "/images/raspberry-pi-4.webp"
+  alt: "A Raspberry Pi 4 in a black heatsink case sitting on top of a network switch with ethernet cables plugged in."
+tags: ["learning in public", "self-hosting", "docker", "laravel", "tailscale"]
+---
+
+### Why self-host?
+
+Over the past few months I've been building small apps for myself and running them on a Raspberry Pi 4B that sits in my house. Right now it runs three things:
+
+- [**melnor-pi-bridge**](https://github.com/ubemacapuno/melnor-pi-bridge): a FastAPI + React bridge that talks to my Bluetooth water timer, so I can water my two trees on a schedule (or on demand) from anywhere.
+- [**lettuce-eat**](https://github.com/ubemacapuno/lettuce-eat): a Laravel food journal for recipes I cook and restaurants/dishes I've tried.
+- [**RepSilog**](https://github.com/ubemacapuno/repsilog): a Laravel + Inertia + Svelte workout log (named after [silog](https://en.wikipedia.org/wiki/Silog), the Filipino breakfast).
+
+I could have thrown these on a managed platform, but deploying to a platform hides all the interesting parts. Putting them on a Pi meant I had to deal with the stuff a platform normally does for me: building images that run on ARM, picking a database that survives a reboot, getting HTTPS without owning a domain, and reaching everything from my phone without opening my home network to the internet. I wanted to learn how all of that works.
+
+### The mental model
+
+Here's the setup in one picture:
+
+```
+my phone / laptop                      Raspberry Pi 4B
+─────────────────                      ──────────────────────────────────────
+  Tailscale client                       tailscale serve  (HTTPS ends here)
+        │                                       │
+        │   encrypted, over my tailnet          │   plain HTTP, loopback only
+        └──────────────────────────────────────►│
+                                                ├──► 127.0.0.1:8000  melnor (systemd)
+                                                ├──► 127.0.0.1:8080  lettuce-eat (Docker)
+                                                └──► 127.0.0.1:8081  repsilog (Docker)
+```
+
+Three ideas carry the whole thing:
+
+- **Every app only listens on `127.0.0.1`** (loopback). Nothing on my LAN can reach them directly, let alone the internet.
+- **Tailscale is the only door in.** It publishes each app to my private tailnet, with a real HTTPS certificate.
+- **The Laravel apps are each one Docker container.** No nginx, no php-fpm, no database server.
+
+### One container per Laravel app with FrankenPHP
+
+The "classic" way to run Laravel is nginx + php-fpm, which means two processes and some socket wiring between them. [FrankenPHP](https://frankenphp.dev/) is the [Caddy](https://caddyserver.com/) web server with PHP embedded inside it, so that pair collapses into a single process.
+
+The Dockerfile is a multi-stage build. Each stage does one job, and only the final stage ships:
+
+```dockerfile
+# 1. PHP dependencies
+FROM composer:2 AS vendor
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction
+
+# 2. Front-end assets
+FROM node:22-bookworm-slim AS assets
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY --from=vendor /app/vendor ./vendor
+RUN npm run build
+
+# 3. Runtime
+FROM dunglas/frankenphp:1-php8.4 AS runtime
+RUN install-php-extensions pdo_sqlite opcache intl zip
+COPY --from=vendor /app/vendor ./vendor
+COPY --from=assets /app/public/build ./public/build
+```
+
+(Trimmed for the blog. The full one is in the repo.) Composer and Node never make it into the final image. They just hand their output (`vendor/` and `public/build`) to the runtime stage. Also, `opcache` is the single biggest performance win on a Pi.
+
+Since Tailscale handles HTTPS in front of the container, Caddy doesn't need to (and can't) get a certificate itself. So I turn that off in the Caddyfile:
+
+```
+{
+	frankenphp
+	order php_server before file_server
+	auto_https off
+}
+
+:80 {
+	root /app/public
+	encode zstd gzip
+	php_server
+}
+```
+
+### SQLite, and keeping state outside the image
+
+Both Laravel apps use **SQLite**. They're single-user apps, and Laravel can keep sessions, cache, and queue all in the database, so SQLite removes an entire database container from the stack. I set it to WAL mode so reads don't block behind writes.
+
+The important part is that the database file lives **outside** the image, on a bind mount:
+
+```yaml
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80" # loopback only
+    volumes:
+      - ./data/database:/var/lib/lettuce-eat
+      - ./data/storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/up"]
+```
+
+That means I can throw the container away and rebuild it as often as I want, and my data survives. An entrypoint script runs `php artisan migrate --force` and rebuilds the config/route/view caches every time the container boots, so deploying is just:
+
+```bash
+git pull
+docker compose build --pull && docker compose up -d
+```
+
+Notice the `ports` line binds to `127.0.0.1`. If you write `"8080:80"` instead, Docker listens on every interface, and your app is suddenly reachable from your whole network.
+
+The `/up` healthcheck is a route Laravel gives you for free. Docker hits it every 30 seconds and marks the container healthy or unhealthy.
+
+### Why the water timer app is _not_ in Docker
+
+The Melnor bridge runs as a plain **systemd service** instead. It needs to talk to Bluetooth, which lives on the host (BlueZ). Getting Bluetooth into a container means host networking, mounting the system D-Bus socket, and extra privileges. And you'd still have all the same Bluetooth problems, just with container problems on top. Since this app is tied to the hardware it runs next to, Docker didn't add much here.
+
+For context, here's what that app is actually in charge of: the two trees and the Melnor timer on the spigot.
+
+![One of the two trees watered by the Melnor timer.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445645/melnor/IMG_8680_ydxpc1.webp)
+
+![The second tree watered by the Melnor timer.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445644/melnor/IMG_8688_h3zufr.webp)
+
+![The Melnor Bluetooth water timer mounted on the outdoor spigot.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787445642/melnor/IMG_8681_reju37.webp)
+
+And the browser UI I open from my phone to check on it and start/stop watering:
+
+![The Melnor Pi Bridge browser UI showing valve status and controls.](https://res.cloudinary.com/dntiqucwf/image/upload/f_auto,q_auto,w_1200,c_limit/v1787446885/melnor/Screenshot_2026-08-22_at_6.00.12_PM_gvs1dw.webp)
+
+### Tailscale: serve, never funnel
+
+[Tailscale](https://tailscale.com/) puts all my devices on a private network (a "tailnet"), so my phone can reach the Pi from anywhere like it's on my home WiFi. Publishing an app is one command:
+
+```bash
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8080
+```
+
+With **MagicDNS** and **HTTPS Certificates** turned on in the Tailscale admin console, that gives me a URL like `https://<my-pi>.<my-tailnet>.ts.net:8443` with a real Let's Encrypt certificate. No domain to buy, no ports forwarded on my router, and nobody outside my tailnet can open it.
+
+The one command to be careful with is `tailscale funnel`. It looks similar, but `funnel` publishes to the **public internet**. For these apps, I always use `serve`.
+
+### What if it crashes (or the power goes out)?
+
+Everything is set up to come back on its own, without me SSHing in:
+
+- **If an app crashes**, it gets restarted automatically. The Laravel containers have `restart: unless-stopped` in their compose file, so Docker brings them right back up. The Melnor bridge has `Restart=on-failure` in its systemd unit, so systemd restarts it 5 seconds later.
+- **If the Pi reboots** (power outage, someone trips over the cord, etc.), Docker, Tailscale, and the Melnor service are all enabled to start on boot. Docker then starts the containers again, and the `tailscale serve` rules are saved, so the URLs come back too.
+- **My data survives** because it lives outside the containers. The Laravel apps keep theirs in those bind-mounted `./data` folders, and the Melnor schedules are saved in a JSON file. When the Melnor app boots, it rebuilds all the watering schedules from that file.
+
+The one thing that _doesn't_ come back is a watering that was scheduled while the Pi was down. It just gets skipped, and the next one runs as normal. (If the app is only running a little behind, it still fires up to 5 minutes late.)
+
+### Keeping it updated
+
+Something I learned the hard way: `docker compose up -d --build` reuses the **cached** base image. So when PHP put out a security release, my containers kept running the old PHP until I rebuilt with `--pull`:
+
+```bash
+docker compose build --pull && docker compose up -d
+docker exec lettuce-eat php -v   # confirm the new version actually landed
+```
+
+For PHP packages, Composer can check your lock file against known security advisories, without installing any of the packages:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app composer:2 audit --locked --no-dev
+```
+
+When I ran this, both apps had advisories (including Laravel and Symfony ones), so I bumped the packages, ran the test suites, and redeployed.
+
+### Monitoring
+
+Once things are running, you want to know when they _stop_ running. I added two small containers:
+
+- [**Uptime Kuma**](https://github.com/louislam/uptime-kuma): hits each app's health URL every 60 seconds and shows a dashboard of green/red bars. It can also send phone notifications when something goes down.
+- [**Dozzle**](https://dozzle.dev/): a browser view of the live logs from every container, so I don't have to SSH in and run `docker logs` to figure out _why_ something went red.
+
+Both of these are also bound to loopback and published through `tailscale serve`, same as everything else.
+
+### Gotchas
+
+- **A router reset left the Pi offline.** Tailscale was fine (it retries forever), but the WiFi never reconnected on its own. I added a small watchdog that pings the gateway every couple of minutes and restarts NetworkManager after a few misses.
+- **The Bluetooth chip wedged after ~7 weeks of uptime.** The timer was still broadcasting over Bluetooth, but every connection timed out, and even turning the adapter off and on through software hung. On the Pi 4, Bluetooth and WiFi share one chip, and the fix was unplugging the Pi for 10 seconds.
+- **SD cards and SQLite don't love each other.** Storing sessions in the database means a steady trickle of small writes, which wears out flash. Booting from a USB SSD is a solid upgrade.
+
+### What's next: backups
+
+Right now, everything lives on one drive. The code is safe on GitHub, but if that drive dies, my food journal, workout history, and watering schedules go with it. So next up is off-site backups.
+
+The plan is a nightly cron job that snapshots each SQLite database with SQLite's built-in `.backup` command (a plain `cp` can catch the file mid-write and give you a corrupted copy), then pushes the snapshots to cloud storage. I'll probably write that one up as its own post once it's running.
+
+### In Conclusion
+
+The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no ports open to the internet, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
+
+<small>Cover photo: [Raspberry Pi 4 on a network switch](https://commons.wikimedia.org/wiki/File:Raspberry_Pi_4_on_a_network_switch.jpg) by RAIL P, public domain (CC0), via Wikimedia Commons.</small>
