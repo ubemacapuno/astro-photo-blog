@@ -180,13 +180,13 @@ Once things are running, you want to know when they _stop_ running. I added two 
 
 Both of these are also bound to loopback and published through `tailscale serve`, same as everything else.
 
-### Things that bit me
+### Gotchas
 
 - **A router reset left the Pi offline.** Tailscale was fine (it retries forever), but the WiFi never reconnected on its own. I added a small watchdog that pings the gateway every couple of minutes and restarts NetworkManager after a few misses.
 - **The Bluetooth chip wedged after ~7 weeks of uptime.** The timer was still advertising, but every connection timed out, and even turning the adapter off and on through software hung. On the Pi 4, Bluetooth and WiFi share one chip, and the fix was unplugging the Pi for 10 seconds. Not glamorous, but good to know.
 - **SD cards and SQLite don't love each other.** Sessions in the database means a steady trickle of small writes, which wears out flash. Booting from a USB SSD is a solid upgrade.
 
-### Wrapping up
+### In Conclusion
 
 The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no open ports, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
 
