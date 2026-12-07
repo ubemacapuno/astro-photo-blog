@@ -187,6 +187,26 @@ Both of these are also bound to loopback and published through `tailscale serve`
 - **The Bluetooth chip wedged after ~7 weeks of uptime.** The timer was still broadcasting over Bluetooth, but every connection timed out, and even turning the adapter off and on through software hung. On the Pi 4, Bluetooth and WiFi share one chip, and the fix was unplugging the Pi for 10 seconds. Not glamorous, but good to know.
 - **SD cards and SQLite don't love each other.** Storing sessions in the database means a steady trickle of small writes, which wears out flash. Booting from a USB SSD is a solid upgrade.
 
+### What's next: backups
+
+Right now, everything lives on one drive plugged into one Pi. If that drive dies (or the Pi gets knocked off a shelf), my food journal, workout history, and watering schedules go with it. The code is safe on GitHub, but the _data_ isn't anywhere else. So my next project is off-site backups.
+
+The rough plan:
+
+- **Take a proper SQLite snapshot every night.** You can't just `cp` the database file while the app is running, because you might copy it halfway through a write and end up with a corrupted backup. SQLite has a built-in `.backup` command that makes a consistent copy, even while the app is using it:
+
+  ```bash
+  docker compose exec -T app sqlite3 /var/lib/lettuce-eat/database.sqlite \
+      ".backup '/var/lib/lettuce-eat/backup.sqlite'"
+  ```
+
+- **Grab the other stuff too:** uploaded files in `./data/storage`, the Melnor `schedules.json`, and the Uptime Kuma data, so I don't have to set up all my monitors again.
+- **Encrypt it and push it to cloud storage.** I'm looking at [restic](https://restic.net/) or [rclone](https://rclone.org/) with something cheap like [Backblaze B2](https://www.backblaze.com/cloud-storage) or [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/). A few small SQLite files should cost basically nothing to store.
+- **Run it on a schedule** (a systemd timer or cron job), and have it ping Uptime Kuma when it finishes, so I find out if backups quietly stop working.
+- **Actually test a restore.** A backup you've never restored from is really just a hope.
+
+I'll probably write that one up as its own post once it's running.
+
 ### In Conclusion
 
 The full stack is a small single-board computer, Docker, FrankenPHP, SQLite, and Tailscale. No cloud bill, no ports open to the internet, and I learned way more about how my apps actually run than I would have by clicking "deploy" somewhere. If you want to poke at any of it, the repos are on GitHub: [melnor-pi-bridge](https://github.com/ubemacapuno/melnor-pi-bridge), [lettuce-eat](https://github.com/ubemacapuno/lettuce-eat), and [RepSilog](https://github.com/ubemacapuno/repsilog). Peace!
